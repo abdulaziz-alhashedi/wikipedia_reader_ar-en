@@ -92,10 +92,15 @@ class ArticleModel {
 // rebuilds when called.
 class ArticleViewModel extends ChangeNotifier {
   final ArticleModel model;
-  Summary? summary;
   String? errorMessage;
   bool loading = false;
-  String selectedLang = 'ar';
+  String selectedLang = 'en';
+
+  /// Cache holding article summaries keyed by language code.
+  /// e.g. {'en': Summary(...), 'ar': Summary(...)}
+  final Map<String, Summary> _cache = {};
+
+  Summary? get summary => _cache[selectedLang];
 
   ArticleViewModel(this.model) {
     getRandomArticleSummary();
@@ -103,51 +108,86 @@ class ArticleViewModel extends ChangeNotifier {
 
   Future<void> getRandomArticleSummary() async {
     loading = true;
+    _cache.clear(); // New article → clear old translations.
     notifyListeners();
     try {
-      summary = await model.getRandomArticleSummary(lang: selectedLang);
-      print('Article loaded: ${summary!.titles.normalized}');
+      final article = await model.getRandomArticleSummary(lang: selectedLang);
+      _cache[selectedLang] = article;
       errorMessage = null;
+      loading = false;
+      notifyListeners();
+      // Pre-fetch the translation in the background.
+      _prefetchTranslation(article);
     } on HttpException catch (error) {
-      print('Error loading article: ${error.message}');
       errorMessage = error.message;
-      summary = null;
+      loading = false;
+      notifyListeners();
     }
-    loading = false;
-    notifyListeners();
+  }
+
+  /// Silently fetches the article in the other language and stores it in cache.
+  Future<void> _prefetchTranslation(Summary article) async {
+    final fromLang = article.lang;
+    final toLang = fromLang == 'en' ? 'ar' : 'en';
+    try {
+      final translatedTitle = await model.getArticleTitleInLanguage(
+        article.titles.normalized,
+        fromLang: fromLang,
+        toLang: toLang,
+      );
+      if (translatedTitle != null) {
+        final translated = await model.getArticleSummaryByTitle(
+          translatedTitle,
+          toLang,
+        );
+        _cache[toLang] = translated;
+        // If user already toggled and is waiting, refresh the UI.
+        if (selectedLang == toLang && loading) {
+          loading = false;
+          errorMessage = null;
+          notifyListeners();
+        }
+      }
+    } catch (_) {
+      // Pre-fetch is best-effort; failures are silent.
+    }
   }
 
   Future<void> toggleLanguage() async {
     final targetLang = selectedLang == 'en' ? 'ar' : 'en';
     selectedLang = targetLang;
 
-    if (summary == null) {
-      // No article yet — just fetch a random one in the new language.
+    if (_cache.containsKey(targetLang)) {
+      // Already cached — swap instantly, no loading spinner.
+      errorMessage = null;
+      notifyListeners();
+      return;
+    }
+
+    // Not cached yet — need to fetch it.
+    final currentSummary = _cache.values.firstOrNull;
+    if (currentSummary == null) {
       await getRandomArticleSummary();
       return;
     }
 
-    // Try to find and load the same article in the new language.
     loading = true;
     notifyListeners();
     try {
-      final currentTitle = summary!.titles.canonical;
-      final currentLang = summary!.lang;
       final translatedTitle = await model.getArticleTitleInLanguage(
-        currentTitle,
-        fromLang: currentLang,
+        currentSummary.titles.normalized,
+        fromLang: currentSummary.lang,
         toLang: targetLang,
       );
       if (translatedTitle != null) {
-        summary = await model.getArticleSummaryByTitle(
+        final translated = await model.getArticleSummaryByTitle(
           translatedTitle,
           targetLang,
         );
+        _cache[targetLang] = translated;
       }
-      // If no langlink found, keep the current article as-is.
       errorMessage = null;
     } on HttpException catch (e) {
-      // Translation fetch failed — keep current article, show a brief error.
       errorMessage = e.message;
     } finally {
       loading = false;
@@ -195,9 +235,43 @@ class ArticleView extends StatelessWidget {
             viewModel.errorMessage,
           )) {
             (true, _, _) => const Center(child: CircularProgressIndicator()),
-            (false, _, String message) => Center(child: Text(message)),
-            (false, null, null) => const Center(
-              child: Text('An unknown error has occurred'),
+            (false, _, String message) => Center(
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Text(message),
+                  const SizedBox(height: 16),
+                  ElevatedButton(
+                    onPressed: viewModel.getRandomArticleSummary,
+                    child: Text(
+                      viewModel.selectedLang == 'ar'
+                          ? 'مقالة عشوائية'
+                          : 'Next random article',
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            (false, null, null) => Center(
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Text(
+                    viewModel.selectedLang == 'ar'
+                        ? 'لا يوجد مقال متاح'
+                        : 'No article available',
+                  ),
+                  const SizedBox(height: 16),
+                  ElevatedButton(
+                    onPressed: viewModel.getRandomArticleSummary,
+                    child: Text(
+                      viewModel.selectedLang == 'ar'
+                          ? 'مقالة عشوائية'
+                          : 'Next random article',
+                    ),
+                  ),
+                ],
+              ),
             ),
             (false, Summary summary, null) => ArticlePage(
               summary: summary,
