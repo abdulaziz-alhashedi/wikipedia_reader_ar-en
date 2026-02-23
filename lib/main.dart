@@ -27,3 +27,26 @@ class MainApp extends StatelessWidget {
     );
   }
 }
+
+
+// The Model is the source-of-truth for your app's data and is responsible for low-level tasks such as making 
+//HTTP requests, caching data,
+// or managing system resources such as used by a Flutter plugin. 
+//A model doesn't usually need to import Flutter libraries.
+class ArticleModel {
+  Future<Summary> getRandomArticleSummary() async {
+    final uri = Uri.https(
+      'en.wikipedia.org',
+      '/api/rest_v1/page/random/summary',
+    );
+    final response = await get(uri);
+
+    if (response.statusCode != 200) {
+      throw HttpException('Failed to update resource');
+    }
+
+    return Summary.fromJson(jsonDecode(response.body));
+  }
+}
+
+
